@@ -25,9 +25,8 @@ export default function App() {
   const [isServerConnected, setIsServerConnected] = useState(false);
   const [myColor, setMyColor] = useState('#61afef');
 
-  // New AI Hint System States
   const [aiHint, setAiHint] = useState('');
-  const [aiStatus, setAiStatus] = useState(''); // 'generating', 'error', or ''
+  const [aiStatus, setAiStatus] = useState('');
 
   const socketRef = useRef(null);
   const isIncomingUpdate = useRef(false);
@@ -35,7 +34,6 @@ export default function App() {
   const isDrawing = useRef(false);
   const lastPos = useRef({ x: 0, y: 0 });
 
-  // Parse Room ID out of URL parameters on mount
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
     let currentRoomId = searchParams.get('room');
@@ -47,20 +45,15 @@ export default function App() {
     setRoomId(currentRoomId);
   }, []);
 
-  // Connect to socket engine after user provides their name via the Modal
-  const handleJoinSession = (e) => {
-    e.preventDefault();
-    if (!nameInput.trim()) return;
-
-    const selectedName = nameInput.trim();
-    setUsername(selectedName);
-    setShowModal(false);
+  // Socket Lifecycle Management Loop
+  useEffect(() => {
+    if (!username) return;
 
     socketRef.current = io(SERVER_URL);
 
     socketRef.current.on('connect', () => {
       setIsServerConnected(true);
-      socketRef.current.emit('join-room', { roomId, username: selectedName });
+      socketRef.current.emit('join-room', { roomId, username });
     });
 
     socketRef.current.on('disconnect', () => {
@@ -74,19 +67,27 @@ export default function App() {
 
     socketRef.current.on('room-presence-update', (currentUsersInRoom) => {
       setUsersList(currentUsersInRoom);
-      const self = currentUsersInRoom.find(u => u.username === selectedName);
+      const self = currentUsersInRoom.find(u => u.username === username);
       if (self) setMyColor(self.color);
     });
 
     socketRef.current.on('draw-sync', (stroke) => {
-      drawOnCanvas(stroke.x0, stroke.y0, stroke.x1, stroke.y1, stroke.color);
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      
+      // Convert incoming relative coordinates back into absolute local pixels
+      const x0 = stroke.x0 * canvas.width;
+      const y0 = stroke.y0 * canvas.height;
+      const x1 = stroke.x1 * canvas.width;
+      const y1 = stroke.y1 * canvas.height;
+      
+      drawOnCanvas(x0, y0, x1, y1, stroke.color);
     });
 
     socketRef.current.on('clear-canvas-sync', () => {
       localClearCanvas(false);
     });
 
-    // --- NEW: AI SYSTEM SOCKET LISTENERS ---
     socketRef.current.on('ai-status-update', ({ status, message }) => {
       setAiStatus(status);
       setAiHint(message);
@@ -96,9 +97,30 @@ export default function App() {
       setAiStatus('');
       setAiHint(hint);
     });
+
+    // Cleanup: Remove listeners and close socket connection on teardown
+    return () => {
+      if (socketRef.current) {
+        socketRef.current.off('connect');
+        socketRef.current.off('disconnect');
+        socketRef.current.off('code-sync');
+        socketRef.current.off('room-presence-update');
+        socketRef.current.off('draw-sync');
+        socketRef.current.off('clear-canvas-sync');
+        socketRef.current.off('ai-status-update');
+        socketRef.current.off('ai-hint-received');
+        socketRef.current.disconnect();
+      }
+    };
+  }, [username, roomId]);
+
+  const handleJoinSession = (e) => {
+    e.preventDefault();
+    if (!nameInput.trim()) return;
+    setUsername(nameInput.trim());
+    setShowModal(false);
   };
 
-  // Adjust canvas drawing size to match bounds cleanly
   useEffect(() => {
     if (viewMode === 'whiteboard' && canvasRef.current) {
       const canvas = canvasRef.current;
@@ -130,14 +152,22 @@ export default function App() {
 
   const handleMouseMove = (e) => {
     if (!isDrawing.current || viewMode !== 'whiteboard') return;
-    const rect = canvasRef.current.getBoundingClientRect();
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
     const currentX = e.clientX - rect.left;
     const currentY = e.clientY - rect.top;
 
-    const strokeData = { x0: lastPos.current.x, y0: lastPos.current.y, x1: currentX, y1: currentY, color: myColor };
-    drawOnCanvas(strokeData.x0, strokeData.y0, strokeData.x1, strokeData.y1, strokeData.color);
+    drawOnCanvas(lastPos.current.x, lastPos.current.y, currentX, currentY, myColor);
 
     if (socketRef.current) {
+      // Send normalized ratio scales to account for varying client aspect ratios
+      const strokeData = {
+        x0: lastPos.current.x / canvas.width,
+        y0: lastPos.current.y / canvas.height,
+        x1: currentX / canvas.width,
+        y1: currentY / canvas.height,
+        color: myColor
+      };
       socketRef.current.emit('draw-stroke', { roomId, strokeData });
     }
     lastPos.current = { x: currentX, y: currentY };
@@ -165,13 +195,23 @@ export default function App() {
     isIncomingUpdate.current = false;
   };
 
+  const handleLanguageChange = (e) => {
+    const targetLang = e.target.value;
+    setLanguage(targetLang);
+    const newCode = STARTER_CODE[targetLang];
+    setCode(newCode);
+    
+    if (socketRef.current) {
+      socketRef.current.emit('code-update', { roomId, code: newCode });
+    }
+  };
+
   const copyRoomLink = () => {
     navigator.clipboard.writeText(window.location.href);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // --- NEW: EMIT EVENT TO BACKEND FOR HINT ---
   const askForAIHint = () => {
     if (socketRef.current) {
       socketRef.current.emit('request-ai-hint', { roomId, code, language });
@@ -199,7 +239,6 @@ export default function App() {
 
   return (
     <div style={styles.appContainer}>
-      {/* INITIAL IDENTITY OVERLAY MODAL */}
       {showModal && (
         <div style={styles.modalOverlay}>
           <div style={styles.modalCard}>
@@ -226,7 +265,6 @@ export default function App() {
         </div>
       )}
 
-      {/* TOP HEADER MENU NAVIGATION BAR */}
       <header style={styles.navbar}>
         <div style={styles.logoGroup}>
           <Code size={22} color="#61afef" />
@@ -244,7 +282,7 @@ export default function App() {
         </div>
         
         <div style={styles.controls}>
-          <select value={language} onChange={(e) => { setLanguage(e.target.value); setCode(STARTER_CODE[e.target.value]); }} style={styles.select}>
+          <select value={language} onChange={handleLanguageChange} style={styles.select}>
             <option value="javascript">JavaScript</option>
             <option value="python">Python</option>
             <option value="cpp">C++</option>
@@ -259,7 +297,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* CORE FRAME LAYOUT */}
       <div style={styles.workspace}>
         <aside style={styles.sidebar}>
           <div style={styles.sidebarSection}>
@@ -282,7 +319,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* NEW: AI INTERVIEWER HINT SECTION */}
           <div style={styles.sidebarSection}>
             <div style={styles.sectionHeader}>
               <Sparkles size={12} color="#e5c07b" /> <span>AI Interviewer</span>
@@ -323,7 +359,6 @@ export default function App() {
           </div>
         </aside>
 
-        {/* MAIN RECTANGLE DISPLAY WORKSPACE */}
         <main style={styles.editorContainer}>
           {viewMode === 'editor' ? (
             <div style={styles.editorPanel}>
@@ -365,6 +400,7 @@ export default function App() {
   );
 }
 
+// ... styles object remains identical to the original layout block ...
 const styles = {
   appContainer: { display: 'flex', flexDirection: 'column', height: '100vh', backgroundColor: '#181a1f', color: '#abb2bf', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' },
   modalOverlay: { position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.75)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(4px)' },
