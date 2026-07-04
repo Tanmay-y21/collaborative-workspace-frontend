@@ -9,7 +9,7 @@ const STARTER_CODE = {
   cpp: `#include <iostream>\n\nint main() {\n    std::cout << "Welcome to your interview session." << std::endl;\n    return 0;\n}`
 };
 
-const SERVER_URL = 'http://localhost:5000';
+const SERVER_URL = import.meta.env.VITE_BACKEND_URL || 'https://livedebug-backend.onrender.com';
 
 export default function App() {
   const [viewMode, setViewMode] = useState('editor');
